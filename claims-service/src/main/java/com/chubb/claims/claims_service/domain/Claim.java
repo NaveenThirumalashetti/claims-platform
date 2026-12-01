@@ -64,6 +64,9 @@ public class Claim {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    @Column(name = "decision_reason", columnDefinition = "text")
+    private String decisionReason;
+
     protected Claim() {}                   // required by JPA
 
     public static Claim submit(String market, ClaimType type, String claimantId, String policyNumber,
@@ -94,7 +97,7 @@ public class Claim {
         return previous;
     }
 
-        /** Officer picks up an unassigned claim: SUBMITTED -> UNDER_REVIEW. */
+    /** Officer picks up an unassigned claim: SUBMITTED -> UNDER_REVIEW. */
     public ClaimStatus pickUp(String officerId) {
         if (assignedOfficerId != null) {
             throw new ClaimConflictException("Claim is already assigned to " + assignedOfficerId);
@@ -111,11 +114,26 @@ public class Claim {
         return previous;
     }
 
+    /** UNDER_REVIEW or ASSESSED -> REJECTED, recording the reason the claimant will see. */
+    public ClaimStatus reject(String reason) {
+        ClaimStatus previous = changeStatus(ClaimStatus.REJECTED);
+        this.decisionReason = reason;
+        return previous;
+    }
+
+    public String getDecisionReason() { 
+        return decisionReason; 
+    }
+
     @PrePersist
-    void onCreate() { createdAt = updatedAt = Instant.now(); }
+    void onCreate() { 
+        createdAt = updatedAt = Instant.now(); 
+    }
 
     @PreUpdate
-    void onUpdate() { updatedAt = Instant.now(); }
+    void onUpdate() { 
+        updatedAt = Instant.now(); 
+    }
 
     public UUID getId() { return id; }
     public String getClaimNumber() { return claimNumber; }

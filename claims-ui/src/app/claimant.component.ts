@@ -2,7 +2,7 @@ import { Component, OnInit, inject, signal } from '@angular/core';
 import { DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
-import { Claim, InfoRequest, Paged, describeError } from './core/models';
+import { Claim, InfoRequest, Paged, describeError, HistoryEntry } from './core/models';
 
 @Component({
   selector: 'app-claimant',
@@ -43,11 +43,23 @@ import { Claim, InfoRequest, Paged, describeError } from './core/models';
             <td><span class="badge">{{ c.status }}</span></td>
             <td>{{ c.claimedAmount | number:'1.2-2' }} {{ c.currency }}</td>
             <td>{{ c.createdAt.substring(0, 10) }}</td>
-            <td>@if (c.status === 'INFO_REQUESTED') { <button (click)="respond(c)">Provide information</button> }</td>
+            <td><button (click)="showHistory(c)">Timeline</button>
+            @if (c.status === 'INFO_REQUESTED') { <button (click)="respond(c)">Provide information</button> }</td>
           </tr>
         } @empty { <tr><td colspan="5">No claims yet.</td></tr> }
       </table>
     </section>
+    @if (selected(); as s) {
+      <section>
+        <h2>Timeline for {{ s.claimNumber }}</h2>
+        @if (s.status === 'REJECTED' && s.decisionReason) { <p><strong>Rejected:</strong> {{ s.decisionReason }}</p> }
+        <ul>
+          @for (h of timeline(); track h.changedAt) {
+            <li>{{ h.changedAt.substring(0, 16).replace('T', ' ') }}: {{ h.fromStatus ?? 'new' }} → {{ h.toStatus }} ({{ h.reason }})</li>
+          }
+        </ul>
+      </section>
+    }
   `,
 })
 export class ClaimantComponent implements OnInit {
@@ -58,6 +70,8 @@ export class ClaimantComponent implements OnInit {
   message = signal('');
   form = { market: 'SG', claimType: 'MOTOR', policyNumber: '', incidentDate: '', description: '',
            claimedAmount: null as number | null, currency: 'SGD' };
+  selected = signal<Claim | null>(null);
+  timeline = signal<HistoryEntry[]>([]);
 
   ngOnInit() { this.load(); }
 
@@ -83,5 +97,10 @@ export class ClaimantComponent implements OnInit {
         error: e => this.message.set(describeError(e)),
       });
     });
+  }
+
+  showHistory(c: Claim) {
+    this.selected.set(c);
+    this.http.get<HistoryEntry[]>(`/api/claims/${c.id}/history`).subscribe(t => this.timeline.set(t));
   }
 }

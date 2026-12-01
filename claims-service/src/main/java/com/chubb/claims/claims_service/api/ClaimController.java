@@ -1,5 +1,7 @@
 package com.chubb.claims.claims_service.api;
 
+import java.util.List;
+
 import com.chubb.claims.claims_service.service.ClaimService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
@@ -30,5 +32,12 @@ public class ClaimController {
     public ClaimResponse get(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
         boolean claimant = "CLAIMANT".equals(jwt.getClaimAsString("role"));
         return ClaimResponse.from(service.getVisibleTo(id, jwt.getSubject(), claimant));
+    }
+
+    @GetMapping("/{id}/history")
+    public List<ClaimHistoryEntry> history(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+        boolean claimant = "CLAIMANT".equals(jwt.getClaimAsString("role"));
+        return service.history(id, jwt.getSubject(), claimant).stream()
+                .map(ClaimHistoryEntry::from).toList();
     }
 }

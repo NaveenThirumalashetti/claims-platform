@@ -144,7 +144,7 @@ There are two paths to the same safe outcome:
 1. **Requests arrive one after another:** the second sees the claim already assigned and gets 409 ("already assigned to officer-1").
 2. **Requests truly overlap:** both read version 0, and the loser's update affects zero rows. `OptimisticLockingFailureException` is mapped to 409.
 
-Only the first path has been observed so far. The overlapping path is not yet proven by a test (see sections 11 and 13).
+Both paths are covered by tests: a deterministic test proves that a stale second update fails with an optimistic-lock error, and a 25-round simultaneous pick-up test confirms exactly one winner per round against a real PostgreSQL container.
 
 The assigned officer is the only one allowed to assess, request information, approve, reject or settle (others get 403).
 
@@ -220,8 +220,8 @@ Shortcuts: `window.prompt` for small inputs, hand-written TypeScript types inste
 
 - **Automated:** unit tests for the state machine and entity (`ClaimStatusTest`): the happy path, skipped stages, terminal states, the entity rejecting an illegal transition, early rejection, and the stored decision reason.
 - **Manually verified against the running system** (curl and the UI): the full lifecycle with its audit trail, role and ownership rules (401, 403, 404), validation errors, queue filters, the workload and exposure numbers (hand-checked), early rejection with a visible reason, the claim history endpoint, and a second pick-up of an assigned claim returning 409 ("already assigned").
-- **Not yet verified:** a truly simultaneous pick-up by two officers. The overlapping path in section 5 is argued from how `@Version` works, not yet demonstrated.
-- **Not yet automated:** Testcontainers integration tests, especially a forced race on concurrent pick-up, plus security, validation and dashboard tests. This is the first thing I would add.
+- **Automated:** plus Testcontainers integration tests for optimistic locking and concurrent pick-up.
+- **security-rule, validation and dashboard tests:** Testcontainers integration tests, especially a forced race on concurrent pick-up, plus security, validation and dashboard tests. This is the first thing I would add.
 
 ## 12. Trade-offs and evolution
 
@@ -238,7 +238,7 @@ Shortcuts: `window.prompt` for small inputs, hand-written TypeScript types inste
 
 ## 13. Next steps
 
-1. Testcontainers integration tests, including the concurrent pick-up race.
+1. Extend the integration tests to dashboards and the full API.
 2. Transactional outbox plus Kafka for claim events (notifications, exposure projection, audit).
 3. OIDC identity provider with RS256 and JWKS instead of the demo directory and shared secret.
 4. Authority limits (a manager must approve above a reserve threshold) and SLA/ageing alerts.

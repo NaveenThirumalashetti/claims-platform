@@ -1,0 +1,1 @@
+ALTER TABLE claims ADD COLUMN decision_reason TEXT;

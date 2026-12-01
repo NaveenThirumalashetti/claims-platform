@@ -9,7 +9,7 @@ public enum ClaimStatus {
     public Set<ClaimStatus> allowedNext() {
         return switch (this) {
             case SUBMITTED      -> Set.of(UNDER_REVIEW);
-            case UNDER_REVIEW   -> Set.of(INFO_REQUESTED, ASSESSED);
+            case UNDER_REVIEW   -> Set.of(INFO_REQUESTED, ASSESSED, REJECTED);
             case INFO_REQUESTED -> Set.of(UNDER_REVIEW);
             case ASSESSED       -> Set.of(APPROVED, REJECTED);
             case APPROVED       -> Set.of(SETTLED);

@@ -44,4 +44,10 @@ public class ClaimStatusHistory {
         h.changedAt = Instant.now();
         return h;
     }
+
+    public ClaimStatus getFromStatus() { return fromStatus; }
+    public ClaimStatus getToStatus() { return toStatus; }
+    public String getChangedBy() { return changedBy; }
+    public String getReason() { return reason; }
+    public Instant getChangedAt() { return changedAt; }
 }

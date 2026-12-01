@@ -43,7 +43,12 @@ public class ClaimWorkflowService {
     public Claim approve(UUID id, String officerId) { return move(id, officerId, ClaimStatus.APPROVED, "Approved"); }
 
     @Transactional
-    public Claim reject(UUID id, String officerId, String reason) { return move(id, officerId, ClaimStatus.REJECTED, reason); }
+    public Claim reject(UUID id, String officerId, String reason) {
+        Claim c = loadAssigned(id, officerId);
+        ClaimStatus prev = c.reject(reason);
+        audit(c, prev, officerId, reason);
+        return c;
+    }
 
     @Transactional
     public Claim settle(UUID id, String officerId) { return move(id, officerId, ClaimStatus.SETTLED, "Settled"); }

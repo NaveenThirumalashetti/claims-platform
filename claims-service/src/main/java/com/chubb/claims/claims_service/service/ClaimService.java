@@ -1,5 +1,7 @@
 package com.chubb.claims.claims_service.service;
 
+import java.util.List;
+
 import com.chubb.claims.claims_service.api.SubmitClaimRequest;
 import com.chubb.claims.claims_service.domain.*;
 import com.chubb.claims.claims_service.repository.*;
@@ -36,5 +38,12 @@ public class ClaimService {
             throw new ClaimNotFoundException(id);
         }
         return c;
+    }
+
+    /** Same visibility rule as getVisibleTo: claimants only see the timeline of their own claims. */
+    @Transactional(readOnly = true)
+    public List<ClaimStatusHistory> history(UUID id, String userId, boolean claimantOnly) {
+        getVisibleTo(id, userId, claimantOnly);
+        return history.findByClaimIdOrderByChangedAtAsc(id);
     }
 }

@@ -31,4 +31,22 @@ class ClaimStatusTest {
                 java.time.LocalDate.now(), "dent", java.math.BigDecimal.TEN, "SGD");
         assertThrows(InvalidStatusTransitionException.class, () -> c.changeStatus(ClaimStatus.SETTLED));
     }
+
+    @Test
+    void rejectionIsPossibleDuringReviewAndAfterAssessment() {
+        assertTrue(ClaimStatus.UNDER_REVIEW.canTransitionTo(ClaimStatus.REJECTED));
+        assertTrue(ClaimStatus.ASSESSED.canTransitionTo(ClaimStatus.REJECTED));
+        assertFalse(ClaimStatus.SUBMITTED.canTransitionTo(ClaimStatus.REJECTED));
+        assertFalse(ClaimStatus.APPROVED.canTransitionTo(ClaimStatus.REJECTED));
+    }
+
+    @Test
+    void rejectingStoresTheDecisionReason() {
+        Claim c = Claim.submit("SG", ClaimType.MOTOR, "claimant-1", "POL-1",
+                java.time.LocalDate.now(), "dent", java.math.BigDecimal.TEN, "SGD");
+        c.pickUp("officer-1");
+        c.reject("Policy had lapsed");
+        assertEquals(ClaimStatus.REJECTED, c.getStatus());
+        assertEquals("Policy had lapsed", c.getDecisionReason());
+    }
 }

@@ -10,7 +10,7 @@ The brief asks for a claims platform serving two user types (claimants and claim
 2. The two management questions in the brief: **what does an officer need to see to manage workload** and **what is our outstanding liability exposure**.
 3. A minimal Angular app that exercises the main flows.
 
-Deliberately left out: document uploads, real notifications, Kafka, an external identity provider, FX conversion, and an automated integration-test suite (see sections 9 and 10).
+Deliberately left out: document uploads, real notifications, Kafka, an external identity provider, FX conversion, and an automated integration-test suite (see sections 9 and 11).
 
 ## 2. System overview
 
@@ -58,6 +58,7 @@ erDiagram
         numeric reserve_amount
         char currency
         string assigned_officer_id
+        text decision_reason
         bigint version
         timestamptz created_at
         timestamptz updated_at
@@ -89,7 +90,8 @@ Key modelling choices:
 - **Market and currency** are first-class fields because the platform spans six markets.
 - **`version`** is the optimistic-locking column (`@Version`).
 - **`reserve_amount`** is the insurer's liability estimate, set when a claim is assessed. It differs from `claimed_amount`, which is what the claimant asked for.
-- **Schema ownership:** Flyway migrations (`V1__init_claims.sql`, `V2__info_requests.sql`) are the source of truth. Hibernate runs with `ddl-auto=validate`, so entity/schema drift fails at startup instead of silently altering tables.
+- **`decision_reason`** holds the officer's reason for a rejection. It is returned to the claimant in the claim response, and the same text is written to the history row.
+- **Schema ownership:** Flyway migrations (`V1__init_claims.sql`, `V2__info_requests.sql`, `V3__claim_decision_reason.sql`) are the source of truth. Hibernate runs with `ddl-auto=validate`, so entity/schema drift fails at startup instead of silently altering tables.
 - **Claimant and officer ids** are plain strings (the JWT subject). There is no user table, so identity is simple (see section 7).
 
 ## 4. Claim lifecycle (state machine)
@@ -101,6 +103,7 @@ stateDiagram-v2
     UNDER_REVIEW --> INFO_REQUESTED: officer asks claimant
     INFO_REQUESTED --> UNDER_REVIEW: claimant responds
     UNDER_REVIEW --> ASSESSED: officer sets reserve
+    UNDER_REVIEW --> REJECTED: officer rejects with a reason
     ASSESSED --> APPROVED
     ASSESSED --> REJECTED
     APPROVED --> SETTLED
@@ -111,7 +114,7 @@ stateDiagram-v2
 - Allowed transitions live in one place, the `ClaimStatus` enum. Every change goes through `Claim.changeStatus()`, so a controller or service cannot skip a stage.
 - An illegal transition raises `InvalidStatusTransitionException`, returned as **409 Conflict**.
 - Every transition writes a `claim_status_history` row **in the same transaction** as the change, so the audit trail cannot disagree with the claim.
-- `REJECTED` and `SETTLED` are terminal. Rejection is only possible after assessment (a design choice, easy to relax if the business wants earlier rejection).
+- `REJECTED` and `SETTLED` are terminal. Rejection is possible from `UNDER_REVIEW` or `ASSESSED`. An earlier version only allowed it after assessment, which was too strict, because a claim can be invalid early (a lapsed policy, a duplicate, suspected fraud).
 
 ## 5. Concurrency: two officers, one claim
 
@@ -141,6 +144,8 @@ There are two paths to the same safe outcome:
 1. **Requests arrive one after another:** the second sees the claim already assigned and gets 409 ("already assigned to officer-1").
 2. **Requests truly overlap:** both read version 0, and the loser's update affects zero rows. `OptimisticLockingFailureException` is mapped to 409.
 
+Only the first path has been observed so far. The overlapping path is not yet proven by a test (see sections 11 and 13).
+
 The assigned officer is the only one allowed to assess, request information, approve, reject or settle (others get 403).
 
 ## 6. API surface and access rules
@@ -151,10 +156,12 @@ The assigned officer is the only one allowed to assess, request information, app
 | `POST /api/claims` | Report an incident | CLAIMANT |
 | `GET /api/claims/mine` | Claimant's own claims | CLAIMANT |
 | `GET /api/claims/{id}` | Claim detail (claimants only see their own, otherwise 404) | any authenticated |
+| `GET /api/claims/{id}/history` | Audit timeline: who changed the status, when and why (claimants only see their own, otherwise 404) | owner or staff |
 | `GET /api/claims` | Queue and search: `status`, `assignedTo`, `unassigned`, `market`, paging, oldest first | OFFICER, MANAGER |
 | `POST /api/claims/{id}/pick-up` | Take an unassigned claim | OFFICER |
 | `POST /api/claims/{id}/assess` | Set the reserve, move to ASSESSED | OFFICER (assigned) |
-| `POST /api/claims/{id}/approve` / `reject` / `settle` | Decide and settle | OFFICER (assigned) |
+| `POST /api/claims/{id}/approve` / `settle` | Decide and settle | OFFICER (assigned) |
+| `POST /api/claims/{id}/reject` | Reject with a required reason, shown to the claimant | OFFICER (assigned) |
 | `POST /api/claims/{id}/info-requests` | Ask the claimant for more information | OFFICER (assigned) |
 | `POST /api/claims/{id}/info-requests/{rid}/response` | Claimant answers | CLAIMANT (owner) |
 | `GET /api/claims/{id}/info-requests` | View questions and answers | owner or staff |
@@ -203,7 +210,7 @@ This part is **not implemented**. It is documented as the intended direction.
 One Angular codebase (standalone components, signals) serving both user types:
 
 - `LoginComponent` signs in and routes by role.
-- `ClaimantComponent`: submit a claim, list own claims and statuses, answer information requests.
+- `ClaimantComponent`: submit a claim, list own claims and statuses, answer information requests, and view a claim's timeline and rejection reason.
 - `OfficerComponent`: unassigned queue, own open claims with actions (pick up, assess, request info, approve, reject, settle), team workload, and, for managers, exposure.
 - `AuthService` holds the session, an HTTP interceptor attaches the JWT and returns the user to login on 401, and a role guard protects each route.
 
@@ -211,9 +218,10 @@ Shortcuts: `window.prompt` for small inputs, hand-written TypeScript types inste
 
 ## 11. Testing and verification
 
-- **Automated:** unit tests for the state machine (`ClaimStatusTest`): the happy path, skipped stages, terminal states, and the entity rejecting an illegal transition.
-- **Manually verified against the running system** (curl and the UI): the full lifecycle with its audit trail, role and ownership rules (401, 403, 404), validation errors, queue filters, the workload and exposure numbers (hand-checked), and concurrent pick-up returning one 200 and one 409.
-- **Not yet automated:** Testcontainers integration tests, especially a forced race on concurrent pick-up. This is the first thing I would add.
+- **Automated:** unit tests for the state machine and entity (`ClaimStatusTest`): the happy path, skipped stages, terminal states, the entity rejecting an illegal transition, early rejection, and the stored decision reason.
+- **Manually verified against the running system** (curl and the UI): the full lifecycle with its audit trail, role and ownership rules (401, 403, 404), validation errors, queue filters, the workload and exposure numbers (hand-checked), early rejection with a visible reason, the claim history endpoint, and a second pick-up of an assigned claim returning 409 ("already assigned").
+- **Not yet verified:** a truly simultaneous pick-up by two officers. The overlapping path in section 5 is argued from how `@Version` works, not yet demonstrated.
+- **Not yet automated:** Testcontainers integration tests, especially a forced race on concurrent pick-up, plus security, validation and dashboard tests. This is the first thing I would add.
 
 ## 12. Trade-offs and evolution
 
@@ -236,3 +244,4 @@ Shortcuts: `window.prompt` for small inputs, hand-written TypeScript types inste
 4. Authority limits (a manager must approve above a reserve threshold) and SLA/ageing alerts.
 5. Document attachments, a generated TypeScript client from OpenAPI, metrics and tracing.
 6. FX-rate source for a single reporting-currency exposure view.
+7. Show role labels (for example, "Claims team") instead of internal staff ids in the claimant timeline.

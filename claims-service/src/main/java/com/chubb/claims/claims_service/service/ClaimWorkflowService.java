@@ -1,6 +1,8 @@
 package com.chubb.claims.claims_service.service;
 
 import com.chubb.claims.claims_service.domain.*;
+import com.chubb.claims.claims_service.event.ClaimEvent;
+import com.chubb.claims.claims_service.event.ClaimEventPublisher;
 import com.chubb.claims.claims_service.repository.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -15,12 +17,14 @@ public class ClaimWorkflowService {
     private final ClaimRepository claims;
     private final ClaimStatusHistoryRepository history;
     private final ClaimInfoRequestRepository infoRequests;
+    private final ClaimEventPublisher events;
 
     public ClaimWorkflowService(ClaimRepository claims, ClaimStatusHistoryRepository history,
-                                ClaimInfoRequestRepository infoRequests) {
+                                ClaimInfoRequestRepository infoRequests, ClaimEventPublisher events) {
         this.claims = claims;
         this.history = history;
         this.infoRequests = infoRequests;
+        this.events = events;
     }
 
     @Transactional
@@ -28,6 +32,7 @@ public class ClaimWorkflowService {
         Claim c = load(id);
         ClaimStatus prev = c.pickUp(officerId);
         audit(c, prev, officerId, "Picked up by " + officerId);
+        events.publish(ClaimEvent.assigned(c, officerId));
         return c;
     }
 
@@ -40,18 +45,27 @@ public class ClaimWorkflowService {
     }
 
     @Transactional
-    public Claim approve(UUID id, String officerId) { return move(id, officerId, ClaimStatus.APPROVED, "Approved"); }
+    public Claim approve(UUID id, String officerId) {
+        Claim c = move(id, officerId, ClaimStatus.APPROVED, "Approved");
+        events.publish(ClaimEvent.decided(c, null));
+        return c;
+    }
 
     @Transactional
     public Claim reject(UUID id, String officerId, String reason) {
         Claim c = loadAssigned(id, officerId);
         ClaimStatus prev = c.reject(reason);
         audit(c, prev, officerId, reason);
+        events.publish(ClaimEvent.decided(c, reason));
         return c;
     }
 
     @Transactional
-    public Claim settle(UUID id, String officerId) { return move(id, officerId, ClaimStatus.SETTLED, "Settled"); }
+    public Claim settle(UUID id, String officerId) {
+        Claim c = move(id, officerId, ClaimStatus.SETTLED, "Settled");
+        events.publish(ClaimEvent.settled(c));
+        return c;
+    }
 
     @Transactional
     public ClaimInfoRequest requestInfo(UUID id, String officerId, String question) {
@@ -59,6 +73,7 @@ public class ClaimWorkflowService {
         ClaimStatus prev = c.changeStatus(ClaimStatus.INFO_REQUESTED);
         ClaimInfoRequest r = infoRequests.save(ClaimInfoRequest.open(c.getId(), officerId, question));
         audit(c, prev, officerId, "Information requested");
+        events.publish(ClaimEvent.infoRequested(c, question));
         return r;
     }
 

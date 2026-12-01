@@ -57,6 +57,7 @@ public class SecurityConfig {
                 // claimant
                 .requestMatchers(HttpMethod.POST, "/api/claims").hasRole("CLAIMANT")
                 .requestMatchers(HttpMethod.GET, "/api/claims/mine").hasRole("CLAIMANT")
+                .requestMatchers(HttpMethod.GET, "/api/notifications/mine").hasRole("CLAIMANT")
                 .requestMatchers(HttpMethod.POST, "/api/claims/*/info-requests/*/response").hasRole("CLAIMANT")
                 // officer
                 .requestMatchers(HttpMethod.GET, "/api/claims").hasAnyRole("OFFICER", "MANAGER")

@@ -1,12 +1,14 @@
 package com.chubb.claims.claims_service.service;
 
-import java.util.List;
-
 import com.chubb.claims.claims_service.api.SubmitClaimRequest;
 import com.chubb.claims.claims_service.domain.*;
+import com.chubb.claims.claims_service.event.ClaimEvent;
+import com.chubb.claims.claims_service.event.ClaimEventPublisher;
 import com.chubb.claims.claims_service.repository.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -14,10 +16,13 @@ public class ClaimService {
 
     private final ClaimRepository claims;
     private final ClaimStatusHistoryRepository history;
+    private final ClaimEventPublisher events;
 
-    public ClaimService(ClaimRepository claims, ClaimStatusHistoryRepository history) {
+    public ClaimService(ClaimRepository claims, ClaimStatusHistoryRepository history,
+                        ClaimEventPublisher events) {
         this.claims = claims;
         this.history = history;
+        this.events = events;
     }
 
     @Transactional
@@ -27,6 +32,7 @@ public class ClaimService {
         claims.save(claim);
         history.save(ClaimStatusHistory.of(claim.getId(), null, ClaimStatus.SUBMITTED,
                 claimantId, "Claim submitted"));
+        events.publish(ClaimEvent.submitted(claim));
         return claim;
     }
 
@@ -40,7 +46,6 @@ public class ClaimService {
         return c;
     }
 
-    /** Same visibility rule as getVisibleTo: claimants only see the timeline of their own claims. */
     @Transactional(readOnly = true)
     public List<ClaimStatusHistory> history(UUID id, String userId, boolean claimantOnly) {
         getVisibleTo(id, userId, claimantOnly);

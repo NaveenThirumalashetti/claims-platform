@@ -10,7 +10,7 @@ The brief asks for a claims platform serving two user types (claimants and claim
 2. The two management questions in the brief: **what does an officer need to see to manage workload** and **what is our outstanding liability exposure**.
 3. A minimal Angular app that exercises the main flows.
 
-Deliberately left out: document uploads, real notifications, Kafka, an external identity provider, FX conversion, and an automated integration-test suite (see sections 9 and 11).
+**Deliberately left out:** document uploads, real notifications, a Kafka broker (events are published in-process), an external identity provider, FX conversion, and an automated integration-test suite (see sections 9 and 11).
 
 ## 2. System overview
 
@@ -44,6 +44,7 @@ flowchart LR
 erDiagram
     CLAIMS ||--o{ CLAIM_STATUS_HISTORY : "audit trail"
     CLAIMS ||--o{ CLAIM_INFO_REQUESTS : "questions and answers"
+    CLAIMS ||--o{ NOTIFICATIONS : "claimant messages"
 
     CLAIMS {
         uuid id PK
@@ -82,6 +83,15 @@ erDiagram
         timestamptz requested_at
         timestamptz responded_at
     }
+    NOTIFICATIONS {
+        uuid id PK
+        uuid event_id UK
+        uuid claim_id FK
+        string event_type
+        string recipient
+        text message
+        timestamptz created_at
+    }
 ```
 
 Key modelling choices:
@@ -91,7 +101,7 @@ Key modelling choices:
 - **`version`** is the optimistic-locking column (`@Version`).
 - **`reserve_amount`** is the insurer's liability estimate, set when a claim is assessed. It differs from `claimed_amount`, which is what the claimant asked for.
 - **`decision_reason`** holds the officer's reason for a rejection. It is returned to the claimant in the claim response, and the same text is written to the history row.
-- **Schema ownership:** Flyway migrations (`V1__init_claims.sql`, `V2__info_requests.sql`, `V3__claim_decision_reason.sql`) are the source of truth. Hibernate runs with `ddl-auto=validate`, so entity/schema drift fails at startup instead of silently altering tables.
+- **Schema ownership:** Flyway migrations (`V1__init_claims.sql`, `V2__info_requests.sql`, `V3__claim_decision_reason.sql`,`V4__notifications.sql`) are the source of truth. Hibernate runs with `ddl-auto=validate`, so entity/schema drift fails at startup instead of silently altering tables.
 - **Claimant and officer ids** are plain strings (the JWT subject). There is no user table, so identity is simple (see section 7).
 
 ## 4. Claim lifecycle (state machine)
@@ -167,6 +177,7 @@ The assigned officer is the only one allowed to assess, request information, app
 | `GET /api/claims/{id}/info-requests` | View questions and answers | owner or staff |
 | `GET /api/dashboard/workload` | Open claims per officer by status, oldest open claim, unassigned count | OFFICER, MANAGER |
 | `GET /api/dashboard/exposure` | Outstanding liability by market and currency | MANAGER |
+| `GET /api/notifications/mine` | The claimant's notifications, newest first | CLAIMANT |
 
 Conventions:
 
@@ -193,17 +204,27 @@ Known gaps: hardcoded demo users (password `password`), a shared HMAC secret wit
 
 ## 9. Synchronous vs asynchronous communication
 
-**Today everything is REST.** Submitting, assigning, deciding and querying claims all need an immediate and consistent response, and with one service and one database there is no independent consumer that would benefit from a message broker.
+**Client-facing operations are REST.** Submitting, assigning, deciding and querying claims all need an immediate and consistent response, so they stay synchronous request/response calls.
 
-**Why not Kafka now:** it would add a broker, serialisation contracts, consumer handling and failure modes without solving a problem the system has. Kafka becomes worthwhile when:
+**Claim changes also publish domain events, in-process.** The services depend only on a `ClaimEventPublisher` interface and publish facts about what happened: `Submitted`, `Assigned`, `InfoRequested`, `Decided` and `Settled`. The current implementation hands them to Spring's event mechanism. One consumer, `NotificationListener`, turns them into rows in a `notifications` table (migration `V4`), which claimants read through `GET /api/notifications/mine`.
+
+How the consumer behaves:
+
+- **After commit only:** the listener is a `@TransactionalEventListener(AFTER_COMMIT)`, so a rolled-back claim change never notifies anyone.
+- **Idempotent:** every event carries a unique id, and the `notifications.event_id` column is unique. Delivering the same event twice creates one notification, which is the behaviour a Kafka consumer would also need, because Kafka delivery is at-least-once. This is covered by a test.
+- **Decoupled:** the claim services never call notification code. They publish facts, and the listener reacts.
+
+**What this is not.** It is an in-process seam, not a message broker. It has no replay, no cross-service delivery, and no durability of its own. The listener runs after the claim's transaction has committed, so if the application crashes between the commit and the listener, that notification is lost. That gap is the reason for the next step.
+
+**Why not Kafka now:** with one service and one database it would add a broker, serialisation contracts, consumer handling and failure modes without solving a problem the system has. Kafka becomes worthwhile when:
 
 - notifications, reporting/exposure projections and audit become separate consumers,
 - we need replay, or consumers must scale independently,
 - claim volume across the six markets needs decoupling from the request path.
 
-**Planned design:** publish domain events (`ClaimSubmitted`, `ClaimAssigned`, `InfoRequested`, `ClaimDecided`) behind a `ClaimEventPublisher` interface. Reliability would come from a **transactional outbox** (write the event to a table in the same transaction as the state change, then relay it to Kafka), so a claim can never be saved without its event or the reverse. Topics would be keyed by claim id to preserve per-claim ordering, and consumers would be idempotent, because Kafka delivery is at-least-once.
+**Planned design:** add a **transactional outbox**. The event is written to an outbox table in the same transaction as the state change, so a claim can never be saved without its event or the reverse. A relay then publishes outbox rows to Kafka as a second `ClaimEventPublisher` implementation, with topics keyed by claim id to preserve per-claim ordering. Consumers stay idempotent on the event id, as the notification listener already is.
 
-This part is **not implemented**. It is documented as the intended direction.
+The outbox and the Kafka implementation are **not built**.
 
 ## 10. Frontend structure
 
@@ -218,7 +239,7 @@ Shortcuts: `window.prompt` for small inputs, hand-written TypeScript types inste
 
 ## 11. Testing and verification
 
-- **Automated:** unit tests for the state machine and entity (`ClaimStatusTest`): the happy path, skipped stages, terminal states, the entity rejecting an illegal transition, early rejection, and the stored decision reason.
+- **Automated:** unit tests for the state machine and entity (`ClaimStatusTest`): the happy path, skipped stages, terminal states, the entity rejecting an illegal transition, early rejection, and the stored decision reason, notification tests (events produce notifications for the right claimant, and a redelivered event creates one notification).
 - **Manually verified against the running system** (curl and the UI): the full lifecycle with its audit trail, role and ownership rules (401, 403, 404), validation errors, queue filters, the workload and exposure numbers (hand-checked), early rejection with a visible reason, the claim history endpoint, and a second pick-up of an assigned claim returning 409 ("already assigned").
 - **Automated:** plus Testcontainers integration tests for optimistic locking and concurrent pick-up.
 - **security-rule, validation and dashboard tests:** Testcontainers integration tests, especially a forced race on concurrent pick-up, plus security, validation and dashboard tests. This is the first thing I would add.
@@ -239,7 +260,7 @@ Shortcuts: `window.prompt` for small inputs, hand-written TypeScript types inste
 ## 13. Next steps
 
 1. Extend the integration tests to dashboards and the full API.
-2. Transactional outbox plus Kafka for claim events (notifications, exposure projection, audit).
+2. Transactional outbox and a Kafka ClaimEventPublisher
 3. OIDC identity provider with RS256 and JWKS instead of the demo directory and shared secret.
 4. Authority limits (a manager must approve above a reserve threshold) and SLA/ageing alerts.
 5. Document attachments, a generated TypeScript client from OpenAPI, metrics and tracing.

@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import java.util.regex.Pattern;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -154,5 +155,27 @@ class ApiSecurityAndWorkflowTest {
         String history = call("GET", base + "/history", claimant, NO_BODY).body();
         assertEquals(3, history.split("\"toStatus\"", -1).length - 1, history);   // submitted, picked up, rejected
         assertEquals(409, call("POST", base + "/reject", officer, "{\"reason\":\"again\"}").status());
+    }
+
+    @Test
+    void claimEventsProduceNotificationsForTheClaimant() throws Exception {
+        String claimant = login("claimant-2");
+        String other = login("claimant-1");
+        String officer = login("officer-1");
+
+        Resp created = call("POST", "/api/claims", claimant, claimJson("SG", "800"));
+        assertEquals(201, created.status(), created.body());
+        String id = find(created.body(), "\"id\"\\s*:\\s*\"([0-9a-f-]{36})\"");
+        String number = find(created.body(), "\"claimNumber\"\\s*:\\s*\"([^\"]+)\"");
+
+        assertEquals(200, call("POST", "/api/claims/" + id + "/pick-up", officer, NO_BODY).status());
+        assertEquals(200, call("POST", "/api/claims/" + id + "/reject", officer,
+                "{\"reason\":\"Policy had lapsed\"}").status());
+
+        String mine = call("GET", "/api/notifications/mine", claimant, NO_BODY).body();
+        assertEquals(3, mine.split(Pattern.quote(number), -1).length - 1, mine);   // submitted, assigned, rejected
+        assertTrue(mine.contains("Policy had lapsed"), mine);
+        assertFalse(call("GET", "/api/notifications/mine", other, NO_BODY).body().contains(number));
+        assertEquals(403, call("GET", "/api/notifications/mine", officer, NO_BODY).status());
     }
 }

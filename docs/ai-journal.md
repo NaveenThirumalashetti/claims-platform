@@ -1,113 +1,107 @@
 # AI Working Journal
 
-## Entry 1: Understanding the brief
-- **Asked:** AI to explain the Chubb assessment and what needs to be built.
-- **Got:** Breakdown of the product (claimants, claims staff, managers), deliverables, and what the panel assesses, plus a suggested plan: modular monolith, state machine, role-based auth, workload and exposure endpoints.
-- **Accepted:** The overall decomposition and the backend-first priority, since the brief says a strong backend beats a rushed full stack.
-- **Reasoning:** Matches my Java/Spring Boot strengths and the brief's own guidance.
-
-## Entry 2: Kafka decision
-- **Context:** I have no Kafka experience.
-- **Asked:** How Kafka fits, and whether I can leave it out.
-- **Got:** Two options: (A) no Kafka, internal Spring events behind a `ClaimEventPublisher` interface, or (B) a small Kafka slice (one topic, one consumer).
-- **Decision:** Start with Option A. Add a Kafka implementation later only if time allows.
-- **Reasoning:** One service and one DB means Kafka adds operational overhead without benefit at this scope. The interface keeps the door open, and I can explain when Kafka becomes justified (separate consumers, replay, volume across six markets, outbox for reliability).
-- **Risk noted:** The panel may ask "why not Kafka?", so I need a prepared answer.
-
-## Entry 3: Environment
-- **Problem:** No personal laptop available.
-- **Asked:** AI for alternatives and how to approach the recruiter.
-- **Got:** Options (cloud dev environment, loaner laptop, extra time) and a draft email.
-- **Decision:** Use GitHub Codespaces. I verified the toolchain myself (Java 25, Node 24, Docker 29, Maven 3.10, Docker Compose v5) rather than assuming.
-- **Rejected:** Using my employer's laptop, because of policy and IP risk.
-
-## Entry 4: Database choice (challenged the AI)
-- **AI suggestion:** PostgreSQL.
-- **My pushback:** I only know MSSQL, so I asked why Postgres and what the drawbacks of SQL Server are.
-- **Got:** Comparison. SQL Server needs about 2 GB RAM minimum, a 1.5 GB image, slower startup (which slows Testcontainers), and an EULA step. Postgres is lighter in containers and common in Spring Boot tooling. SQL differences are minor, and JPA plus Flyway abstract most of them.
-- **Decision:** Postgres, because it keeps the Codespace responsive and keeps tests fast.
-- **Follow-up:** Learn the main syntax differences (identity columns, `TIMESTAMPTZ`, `LIMIT`).
-
-## Entry 5: Project scaffold
-- **Asked:** AI for the repo setup steps.
-- **Got:** Spring Initializr command (web, JPA, validation, security, Postgres, Flyway, actuator, Testcontainers) and a Postgres docker-compose.
-- **To verify:** Java version compatibility, and that Postgres starts via `docker compose up -d`.
-
-## Entry 6: Datasource config, Flyway and ddl-auto
-- **Asked:** AI to check my config, since I used `application.properties` instead of the YAML it gave me, and to explain `ddl-auto: validate` and Flyway.
-- **Got:** The equivalent `.properties` settings, and explanations:
-  - Flyway applies versioned SQL migrations and records them in `flyway_schema_history`.
-  - `ddl-auto=validate` makes Hibernate only check that entities match the schema, instead of changing it.
-- **Accepted:** Flyway as the source of truth for the schema, with `validate` so that drift between entities and tables fails at startup. I rejected `update` because it hides schema changes and can't be reviewed.
-- **Kept my own choice:** `.properties` over YAML, since both work the same.
-- **Schema design (V1):** `claims` and `claim_status_history` tables, a `version` column for optimistic locking, `NUMERIC(14,2)` for money, `market` and `currency` fields for the six markets, and indexes on status, officer and claimant.
-
-## Entry 7: Postgres not running
-- **Problem:** The app failed with "Connection to localhost:5432 refused".
-- **Diagnosis:** `docker ps -a` showed no containers, so Postgres had never been started. The app config was fine.
-- **Fix:** Ran `docker compose up -d` from the repo root, where `docker-compose.yml` lives.
-- **Lesson:** Containers don't persist across a Codespace stop/start. I'll add `docker compose up -d` to the README startup steps.
-
-## Entry 8: Spring Security default lock-out
-- **Problem:** The app started but showed a login page for every URL.
-- **Cause:** Spring Security is on the classpath and locks everything by default. My temporary open `SecurityConfig` wasn't applied, because its `package` line didn't match the folder, so component scanning never picked it up.
-- **Fix:** Corrected the package declaration and restarted. The login page disappeared and endpoints became reachable.
-- **Note:** The open config is temporary. I'll replace it with JWT authentication and CLAIMANT / OFFICER / MANAGER roles.
-- **Lesson:** Spring Boot only scans the main class's package and its sub-packages.
-
-## Entry 9: First successful startup
-- **Result:** The app starts and connects to Postgres, and Flyway runs V1. The Whitelabel 404 at `/` is expected, because no controller is mapped yet.
-- **Verified by:** [add this once you've done it: `/actuator/health` shows UP and `\dt` lists `claims`, `claim_status_history`, `flyway_schema_history`].
-- **Next:** `ClaimStatus` state machine, `Claim` entity with `@Version`, repository, and `POST /api/claims`.
-
-## Entry 10: First vertical slice (domain, API, error handling)
-- **Asked:** AI to start building the core: state machine, entity, repositories, DTOs, service, controller, exception handler, and a first unit test.
-- **Got:** `ClaimStatus` enum with allowed transitions, a `Claim` entity (`@Version` for optimistic locking, `BigDecimal` money, market and currency fields), `ClaimStatusHistory` audit entity, request/response records, `ClaimService`, `ClaimController`, and a `@RestControllerAdvice` returning RFC 7807 `ProblemDetail`.
-- **Accepted:**
-  - Status changes go only through `Claim.changeStatus()`, so the state machine can't be bypassed.
-  - DTOs instead of returning entities, so the API contract is separate from the DB model.
-  - Submit writes the claim and its first history row in one transaction.
-- **Changed/to review:** [add any transitions you changed, e.g. whether REJECTED should be reachable from UNDER_REVIEW].
-- **Known shortcut:** `claimantId` comes from the request body for now. It will come from the JWT once auth is added.
-
-## Entry 11: Package name mismatch (AI assumption vs my project)
-- **Problem:** The AI's code used the package `com.chubb.claims.claimsservice`, but my generated project uses `com.chubb.claims.claims_service`. VS Code wrote the `package` lines to match the folders, so imports and packages disagreed.
-- **Diagnosis:** I spotted the mismatch between the `package` line and an import in the repository file.
-- **Fix:** Bulk-replaced the package name with a `sed` command, then recompiled.
-- **Lesson:** AI can't see my project layout, so I verify generated package names and paths against the real structure before trusting the code.
-
-## Entry 12: Tests and git workflow slips
-- **Unit tests:** `ClaimStatusTest` covers the happy path, skipped stages, terminal states and the entity rejecting an illegal transition. [Add: 4 tests, all passing.]
-- **Slip 1:** Ran `./mvnw test` from the repo root, where there is no Maven wrapper. Fixed by running it from `claims-service`.
-- **Slip 2:** Ran `git commit` without `git add`, so nothing was staged and the new files stayed untracked. Fixed by staging first.
-- **Process:** Using small commits with descriptive messages, marking unverified work as WIP.
-
-## Entry 13: End-to-end verification
-- **Result:** `POST /api/claims` returned a claim with status `SUBMITTED`, a generated UUID and claim number `CLM-SG-...`, and createdAt/updatedAt timestamps.
-- **Still to confirm:** [tick these off as you do them]
-  - `GET /api/claims/{id}` returns 200 with the same claim
-  - Random UUID returns 404 with a clear message
-  - Bad input (`market: "sg"`, negative amount) returns 400 with field-level errors
-  - `claim_status_history` has one row (`null → SUBMITTED`)
-- **Next:** Officer side: claim queue, assign/pick-up with optimistic locking, and status-change endpoints that write history rows.
-
-## Entry 14: Officer workflow verified
-- **Compile error:** `InfoRequestNotFoundException` had a package line (`service`) that didn't match its folder (`domain`). Fixed by correcting the package line.
-- **Surprise 409:** my first pick-up returned 409 because the `$ID` shell variable still pointed to a claim I had already taken through the whole lifecycle (SETTLED, version 6). The API behaved correctly. Lesson: create a fresh claim per test run.
-- **Verified:** pick-up by officer-1 succeeds; a second pick-up gets 409; officer-2 assessing officer-1's claim gets 403; settled claims can't transition again; [add the audit trail and concurrency results].
-
-## Entry 15: Audit trail verified; claim queue and dashboards
-- **Verified:** history for a full-lifecycle claim shows 7 ordered rows with correct actors (claimant vs officer) and reasons.
-- **Asked AI for:** a filterable, paged claim queue; a workload view per officer; a liability exposure view.
-- **Accepted:** exposure = reserve if assessed, else claimed amount; open = not REJECTED/SETTLED; grouped by market and currency, never summed across currencies; aggregates done in SQL via JPQL projections.
-- **Challenged/changed:** [note anything you changed]
-- **Limitation:** endpoints are open until JWT/roles are added.
-
-## Entry 16:
-- **Verified:** 401 without token, 403 for wrong role (claimant pick-up, officer submit, officer exposure), 200 for manager exposure, 404 for another claimant's claim, 200 for the owner, /mine returns only own claims, concurrent pick-up gives one 200 and one 409.
-
-## Entry 17: Minimal Angular frontend
-- **Asked AI for:** a time-boxed Angular app (login, claimant submit/track/respond, officer queue and actions, manager exposure) against the existing API.
-- **Accepted:** standalone components with signals, functional interceptor/guards, role-based routes in one app, dev-server proxy to avoid CORS (Codespaces forwarded URLs make CORS awkward).
-- **Shortcuts I chose:** `window.prompt` for small inputs, hand-written API types instead of a generated client, token in sessionStorage, no frontend tests.
-- **Verified:** [tick off the demo flow you ran, and anything you had to fix]
+## Entry 1: Understanding the brief (2026-11-26)
+Prompt: Pasted the brief: "explain what is the ask here and what needs to be done for this. I have java, spring-boot, angular experience over 7 years."
+AI output: A breakdown of the product (claimants, claims staff, managers), the deliverables, what the panel assesses, and a suggested plan: modular monolith, state machine, role-based auth, workload and exposure endpoints, Kafka for events.
+Decision: Accepted the decomposition and the backend-first priority, because the brief says a strong backend with a partial frontend beats a rushed attempt at both.
+Why: It fits my Java/Spring Boot background and the brief's own guidance. I did not challenge the proposed domain model at this point.
+## Entry 2: Kafka decision (2026-11-26)
+Prompt: "I don't know kafka", then "What if I don't want to include kafka can't I do this".
+AI output: A plain-language Kafka summary and two options: (A) no Kafka, with domain events behind a ClaimEventPublisher interface, or (B) a small Kafka slice. It recommended Option A first, with a prepared answer for "why not Kafka?".
+Decision: I built without Kafka. The brief says I decide what uses REST and what uses Kafka, and with one service and one database there was no independent consumer. The ClaimEventPublisher interface was not implemented in the code, so the decision is documented but not demonstrated. The architecture doc says this plainly.
+Why: I had no Kafka experience and limited time, and I would rather explain a reasoned omission than present AI-scaffolded Kafka I cannot defend.
+Follow-up: Learn topic, partition, key, consumer group, at-least-once delivery and the outbox pattern for the walkthrough.
+## Entry 3: Environment (2026-11-26)
+Prompt: "Let's say I don't have personal laptop that I can do all these in how can suggest a alternative to the recruiter?"
+AI output: Options (cloud dev environment, loaner laptop, extra time), a draft email to the recruiter, and a warning against using an employer's laptop for policy and IP reasons.
+Decision: Used GitHub Codespaces and did not use an employer machine.
+Checked by: Ran java -version, node -v, docker -v, mvn -v and docker compose version in the Codespace (Java 25, Node 24, Docker 29, Maven 3.10, Compose v5) instead of assuming what was installed.
+## Entry 4: Database choice (2026-11-26)
+Prompt: "i don't know postgrace i only used mssql is that ok don't i get why postgrace?", then "explain what is the drawback of using MSSQL what do you mean by heavier container?"
+AI output: Recommended PostgreSQL, then compared it with SQL Server: about 2 GB minimum RAM and a 1.5 GB image for SQL Server, slower startup (which slows Testcontainers), an EULA step, and mostly minor SQL syntax differences.
+Decision: Challenged the default instead of accepting it, then chose Postgres.
+Why: It is lighter in a small Codespace and keeps container startup fast, and JPA plus Flyway hide most syntax differences. I can explain the trade-off honestly: I come from SQL Server.
+## Entry 5: Project scaffold (2026-11-26)
+Prompt: Asked for the next steps after the toolchain check.
+AI output: A Spring Initializr command (web, JPA, validation, security, Postgres, Flyway, actuator, Testcontainers) and a Postgres docker-compose.yml.
+Decision: Accepted. I committed the scaffold and the compose file.
+Checked by: Postgres started with docker compose up -d (see Entry 7 for the first failure) and the application started.
+## Entry 6: Datasource config, Flyway and ddl-auto (2026-11-26)
+Prompt: "i am using .properties file than .yaml so check my config and explain what is ddl-auto: validate and what is FlyWay?"
+AI output: The equivalent .properties settings and explanations. Flyway applies versioned SQL migrations and records them in flyway_schema_history. ddl-auto=validate makes Hibernate only check that entities match the schema.
+Decision: Kept my own application.properties instead of the AI's YAML. Accepted Flyway as the source of truth for the schema, with validate so entity/schema drift fails at startup.
+Why: Hibernate's update mode changes tables silently and cannot be reviewed. I asked for the explanation before accepting the setting, so I can defend it.
+Schema (V1): claims and claim_status_history, a version column for optimistic locking, NUMERIC(14,2) for money, market and currency fields for the six markets, and indexes on status, officer and claimant.
+## Entry 7: Postgres not running (2026-11-26)
+Problem: The app failed with "Connection to localhost:5432 refused".
+Diagnosis: docker ps -a listed no containers, so Postgres had never been started. The application config was fine.
+Fix: Ran docker compose up -d from the repo root, where docker-compose.yml lives.
+Lesson: Containers stop when the Codespace stops, so the README startup steps begin with docker compose up -d.
+## Entry 8: Spring Security default lock-out (2026-11-26)
+Problem: The app started but showed a login page for every URL.
+Cause: Spring Security locks everything by default. My temporary open SecurityConfig was not applied because its package line did not match its folder, so component scanning never picked it up.
+Fix: Corrected the package declaration and restarted. The login page disappeared and the app returned a Whitelabel 404 at /, which is expected because nothing was mapped yet.
+Lesson: Spring Boot only scans the main class's package and its sub-packages. The open config was explicitly temporary until JWT (Entry 16).
+## Entry 9: First successful startup (2026-11-26)
+Result: The app connects to Postgres and Flyway applies V1.
+Checked by: /actuator/health returned UP and the V1 tables were present in Postgres.
+## Entry 10: First vertical slice (2026-11-26)
+Prompt: "I am done with the check thank you let's start building code".
+AI output: The ClaimStatus enum with allowed transitions, a Claim entity (@Version, BigDecimal money, market and currency), ClaimStatusHistory, repositories, request/response records, ClaimService, ClaimController, a @RestControllerAdvice returning RFC 7807 ProblemDetail, and a first unit test.
+Decision: Accepted the design: status changes only through Claim.changeStatus(), DTOs instead of entities in the API, and submit writing the claim and its first history row in one transaction.
+What I did not question: the transition table itself, including that REJECTED is only reachable from ASSESSED. See Entry 21.
+Known shortcut at the time: claimantId came from the request body until JWT replaced it.
+## Entry 11: Package name mismatch (2026-11-26)
+Problem: The AI's code assumed the package com.chubb.claims.claimsservice, but my generated project uses com.chubb.claims.claims_service. VS Code wrote the package lines to match the folders, so imports and packages disagreed.
+How it surfaced: A screenshot of the editor showed the mismatch between a package line and an import.
+Fix: Bulk-replaced the package name with sed and recompiled.
+Lesson: The AI cannot see my project layout, so generated package names and file paths need checking against the real structure. This was an AI error found through verification.
+## Entry 12: First tests and git slips (2026-11-26)
+Tests: ClaimStatusTest covers the happy path, skipped stages, terminal states and the entity rejecting an illegal transition. All 4 tests passed.
+Slip 1: Ran ./mvnw test from the repo root, where there is no Maven wrapper. Fixed by running it from claims-service.
+Slip 2: Ran git commit without git add, so the new files stayed untracked. Fixed by staging first.
+## Entry 13: End-to-end verification of submit and get (2026-11-26)
+Prompt: "first how can do the check for entry 13".
+Checked by (curl): POST /api/claims returned 201 with status SUBMITTED and a generated claim number. GET /api/claims/{id} returned the claim, an unknown id returned 404 with a clear message, invalid input returned 400 with field-level errors, and claim_status_history held the first row (null to SUBMITTED).
+## Entry 14: Officer workflow (2026-11-26)
+AI output: Pick-up, assess, approve, reject, settle and information-request endpoints, a V2 migration for claim_info_requests, and an assigned-officer check (403 for any other officer).
+Decision: Accepted explicit action endpoints instead of one generic "set status" call, so each action has its own validation and permission.
+Compile error: InfoRequestNotFoundException sat in the domain folder but declared the service package. I corrected the package line to match the folder.
+Surprise 409: My first pick-up returned 409 because the $ID shell variable still pointed to a claim I had already taken through the full lifecycle (SETTLED, version 6). The API was right and my test setup was wrong. I now create a fresh claim for each test run.
+Checked by: officer-1 picked up a claim (200); a second pick-up was rejected with 409 "already assigned"; officer-2 assessing officer-1's claim got 403; the history table showed the seven expected rows in order with the correct actors (claimant versus officer).
+Not tested: a truly simultaneous pick-up by two officers. The conflict I observed was the sequential case. See Entries 20 and 21.
+## Entry 15: Claim queue and dashboards (2026-11-26)
+Prompt: "checks done let's move forward", after the AI listed the officer queue, workload and exposure as the next backend items.
+AI output: A filterable, paged queue (JPA Specifications), a workload endpoint per officer, and an exposure endpoint.
+Decision: Accepted the AI's definitions: exposure is the reserve if the claim is assessed, otherwise the claimed amount; open means not REJECTED or SETTLED; amounts are grouped by market and currency and never summed across currencies; aggregates run in SQL via JPQL projections. I did not propose or challenge these definitions at the time. See Entry 21.
+Checked by: Seeded claims in several markets and compared the output. SG exposure was 8000.50 over 4 open claims, which matches 2500.50 + 2000 + 2500 (a reserve, not the 3000 claimed) + 1000. HK and TH appeared as separate currency lines, and the settled claim was excluded.
+## Entry 16: JWT authentication and roles (2026-11-27)
+Prompt: "i have used arround 3 hours so let's do 2, 3, 5 for now" (README/OpenAPI, JWT, Angular).
+AI output: HS256 tokens issued by /api/auth/login, Spring Security as a resource server, URL rules by role plus ownership checks in the service layer, identity taken from the token instead of the request body, and 404 for another claimant's claim. Users are a hardcoded demo directory.
+Decision: Accepted, knowing the shortcuts: hardcoded users with a shared password, a shared HMAC secret with a development default, no refresh or revocation.
+Checked by (curl): no token returned 401; claimant pick-up, officer submit and officer exposure each returned 403; manager exposure returned 200; another claimant got 404 and the owner got 200; /mine returned only the claimant's own claims; officer-1 picked up a claim with a real token.
+Not checked: the concurrent pick-up demo with real tokens.
+Problem I hit: a missing-import question when adding /mine, resolved by adding the Spring Security imports.
+## Entry 17: OpenAPI and README (2026-11-27)
+AI output: The springdoc dependency (a version guessed for Spring Boot 4.2) and a README with the architecture decisions, shortcuts and next steps.
+Problem: Swagger showed "localhost refused to connect" because I opened localhost:8080 in my own browser, while the app runs in the Codespace. Using the forwarded port URL fixed it.
+Decision: Accepted the README draft. I left one placeholder in it (the Angular line) and did not fill it in before submitting. The reviewer found it.
+## Entry 18: Minimal Angular frontend (2026-11-27)
+AI output: Standalone components with signals, a functional HTTP interceptor and role guards, role-based routes in one app, and a dev-server proxy to avoid CORS.
+Decision: Accepted, with shortcuts: window.prompt for small inputs, hand-written API types instead of a client generated from OpenAPI, the token in sessionStorage, and no frontend tests.
+Problems: The Ports tab listed only 5432 until I forwarded 4200 manually. The Problems panel showed seven "cannot find module" errors that were stale editor diagnostics, because the app was building and running.
+Checked by: Angular served on port 4200 and loaded in the browser.
+## Entry 19: Architecture document (2026-11-27)
+Prompt: "let's create docs/architecture.md".
+AI output: A document with Mermaid diagrams for components, the data model, the state machine and the concurrent pick-up sequence, plus API roles, security, exposure definitions, REST versus events, trade-offs and next steps.
+Decision: Accepted and committed. The document states explicitly that Kafka and the outbox, and integration tests, are not built.
+## Entry 20: Testing coverage (2026-11-27)
+What exists: four unit tests on the status enum and entity, the Initializr-generated contextLoads test (needs Docker), and manual curl verification of the flows above.
+What does not exist: tests for services, controllers, security rules, validation, dashboards, the concurrent pick-up race, and the frontend.
+Why: The AI's time plan put JWT, the README and Angular ahead of Testcontainers tests, and I agreed with that order. The concurrent pick-up claim is the headline design point and it has no test, which was the wrong call. See Entry 21.
+## Entry 21: Post-submission review of AI decisions (2026-12-01)
+Reviewer feedback received: journal placeholders and an untitled entry; outcomes recorded more than prompts; no testing entry; Kafka delegated to the AI; no event-driven code; rejection only after assessment; audit trail not readable; rejection reason not visible to the claimant; dashboard records defined in the service layer; ClaimService importing an api class; a package mismatch; repeated role strings and pagination mapping; a README placeholder; empty pom.xml tags; a default JWT secret; thin tests with the race untested.
+State machine (accepted from the AI without challenge): Rejecting only after assessment is too strict. A claim can be invalid early (a lapsed policy, a duplicate, suspected fraud) and should be rejectable from UNDER_REVIEW, and arguably from SUBMITTED. I will change the transition table and the tests.
+Exposure rule (accepted from the AI without challenge): Using the reserve when assessed and the claimed amount otherwise is a reasonable estimate of outstanding liability. Its weaknesses: it ignores partial payments and recoveries, and it cannot be totalled across currencies without an FX source.
+Kafka: The AI explained it and I chose not to build it. The interface I said would keep the door open does not exist in code.
+Planned changes (not done at the time of writing): a V3 migration for a visible rejection reason; a history endpoint with the same ownership rules; a ClaimEventPublisher interface with a Spring implementation and a listener; Testcontainers tests for the concurrent pick-up race plus security, validation and dashboard tests; DTOs moved out of the service layer; a roles constants class and a shared pagination mapper; the README, pom.xml and JWT secret cleanup.
